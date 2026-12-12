@@ -51,6 +51,7 @@ import { ConstellationPanel } from './components/ConstellationPanel';
 const DOCK_ITEMS: Array<{
   id: Exclude<DockTab, 'none'>;
   label: string;
+  mobileLabel?: string;
   icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'breath', label: '호흡', icon: Wind },
@@ -58,7 +59,7 @@ const DOCK_ITEMS: Array<{
   { id: 'sound', label: '사운드', icon: SlidersHorizontal },
   { id: 'timer', label: '타이머', icon: Timer },
   { id: 'worry', label: '비우기', icon: FlameKindling },
-  { id: 'ai', label: 'AI처방', icon: Wand2 },
+  { id: 'ai', label: 'AI처방', mobileLabel: 'AI', icon: Wand2 },
   { id: 'stars', label: '별자리', icon: Sparkles },
 ];
 
@@ -85,12 +86,13 @@ export default function App() {
   const [worryBursts, setWorryBursts] = useState<WorryBurst[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  // Timer & Sleep Fade-out
+  // Timer & Sleep Fade-out (wall-clock accurate in background + WakeLock)
   const [durationMin, setDurationMin] = useState(10);
   const [remainingSec, setRemainingSec] = useState(600);
   const [timerRunning, setTimerRunning] = useState(false);
   const [intervalMin, setIntervalMin] = useState(5);
   const [sleepFadeEnabled, setSleepFadeEnabled] = useState(true);
+  const [keepScreenOn, setKeepScreenOn] = useState(true);
   const [sleepDimOpacity, setSleepDimOpacity] = useState(0);
 
   // AI Prescription & Constellation Stars
@@ -103,7 +105,9 @@ export default function App() {
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
 
   const idleTimerRef = useRef<number | null>(null);
-  const elapsedSessionRef = useRef(0);
+  const timerEndMsRef = useRef<number | null>(null);
+  const timerStartMsRef = useRef<number | null>(null);
+  const lastIntervalBucketRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -186,61 +190,105 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [entered, autoResonate, muted, bowlHz, bowlSize, bowlTimbre, emitRipple]);
 
-  // Meditation & Sleep Countdown + Interval Singing Bowl + Smooth Fade-out
+  // Sync external lock-screen play/pause MediaSession events
   useEffect(() => {
-    if (!timerRunning) return;
+    audioEngine.setMediaSessionCallback((externalMuted) => {
+      setMuted(externalMuted);
+    });
+  }, []);
 
-    const tickId = window.setInterval(() => {
-      setRemainingSec((prev) => {
-        if (prev <= 1) {
-          setTimerRunning(false);
-          const sessionSec = Math.max(60, durationMin * 60);
-          if (!sleepFadeEnabled) {
-            audioEngine.strikeSingingBowl(bowlHz, 'large', 0.85);
-            emitRipple(0.5, 0.45);
-          } else {
-            audioEngine.setSleepFadeMultiplier(0.02);
+  // Screen Wake Lock during active timer (re-acquires when returning from lock)
+  useEffect(() => {
+    if (!timerRunning || !keepScreenOn) {
+      void audioEngine.releaseWakeLock();
+      return;
+    }
+    void audioEngine.requestWakeLock();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && timerRunning && keepScreenOn) {
+        void audioEngine.requestWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      void audioEngine.releaseWakeLock();
+    };
+  }, [timerRunning, keepScreenOn]);
+
+  // Wall-Clock Drift-Proof Meditation & Sleep Countdown (stays exact when screen locks)
+  useEffect(() => {
+    if (!timerRunning) {
+      timerEndMsRef.current = null;
+      return;
+    }
+
+    const now = Date.now();
+    if (!timerEndMsRef.current) {
+      timerStartMsRef.current = now;
+      timerEndMsRef.current = now + remainingSec * 1000;
+      lastIntervalBucketRef.current = 0;
+    }
+    audioEngine.updateMediaSessionTitle(`빛숲 · 명상 타이머 (${durationMin}분)`);
+
+    const syncClock = () => {
+      const endMs = timerEndMsRef.current;
+      if (!endMs) return;
+      const leftSec = Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
+      setRemainingSec(leftSec);
+
+      if (leftSec <= 0) {
+        timerEndMsRef.current = null;
+        setTimerRunning(false);
+        audioEngine.updateMediaSessionTitle('빛숲 · Lumina Forest');
+        const sessionSec = Math.max(60, durationMin * 60);
+        if (!sleepFadeEnabled) {
+          audioEngine.strikeSingingBowl(bowlHz, 'large', 0.85, bowlTimbre);
+          emitRipple(0.5, 0.45);
+        } else {
+          setMuted(true);
+          audioEngine.setMuted(true);
+        }
+        void addConstellationStar({
+          star_name: prescription?.star_name_suggestion || `${durationMin}분 고요의 별`,
+          mood_after: sleepFadeEnabled ? '깊은 휴식' : '평온함',
+          mode: 'meditation',
+          duration_seconds: sessionSec,
+          reflection: `${durationMin}분간의 밤숲 명상을 마쳤습니다.`,
+        }).then((newStar) => {
+          setStars((s) => [...s, newStar]);
+          setTotalMinutes((m) => Math.round((m + sessionSec / 60) * 10) / 10);
+          showToast(`밤하늘에 "${newStar.star_name}"이 켜졌습니다 ✦`);
+        });
+        return;
+      }
+
+      // Interval Singing Bowl based on real elapsed wall-clock time
+      if (intervalMin > 0 && timerStartMsRef.current && leftSec > 15) {
+        const elapsedSec = Math.floor((Date.now() - timerStartMsRef.current) / 1000);
+        const bucket = Math.floor(elapsedSec / (intervalMin * 60));
+        if (bucket > lastIntervalBucketRef.current) {
+          lastIntervalBucketRef.current = bucket;
+          if (!muted) {
+            audioEngine.strikeSingingBowl(bowlHz, bowlSize, 0.55, bowlTimbre);
+            emitRipple(0.5, 0.48);
           }
-          void addConstellationStar({
-            star_name: prescription?.star_name_suggestion || `${durationMin}분 고요의 별`,
-            mood_after: sleepFadeEnabled ? '깊은 휴식' : '평온함',
-            mode: 'meditation',
-            duration_seconds: sessionSec,
-            reflection: `${durationMin}분간의 밤숲 명상을 마쳤습니다.`,
-          }).then((newStar) => {
-            setStars((s) => [...s, newStar]);
-            setTotalMinutes((m) => Math.round((m + sessionSec / 60) * 10) / 10);
-            showToast(`밤하늘에 "${newStar.star_name}"이 켜졌습니다 ✦`);
-          });
-          return 0;
         }
+      }
 
-        const next = prev - 1;
-        elapsedSessionRef.current += 1;
+      // Visual screen dim during last 120s (audio fade is already hardware-scheduled)
+      if (sleepFadeEnabled && leftSec <= 120) {
+        const ratio = leftSec / 120;
+        setSleepDimOpacity((1 - ratio) * 0.72);
+      }
+    };
 
-        // Interval Singing Bowl
-        if (
-          intervalMin > 0 &&
-          elapsedSessionRef.current > 0 &&
-          elapsedSessionRef.current % (intervalMin * 60) === 0 &&
-          next > 15
-        ) {
-          audioEngine.strikeSingingBowl(bowlHz, bowlSize, 0.55, bowlTimbre);
-          emitRipple(0.5, 0.48);
-        }
-
-        // Sleep Fade-out over the last 120 seconds
-        if (sleepFadeEnabled && next <= 120) {
-          const ratio = next / 120; // 1 -> 0
-          audioEngine.setSleepFadeMultiplier(Math.max(0.04, ratio));
-          setSleepDimOpacity((1 - ratio) * 0.72);
-        }
-
-        return next;
-      });
-    }, 1000);
-
-    return () => window.clearInterval(tickId);
+    const tickId = window.setInterval(syncClock, 1000);
+    document.addEventListener('visibilitychange', syncClock);
+    return () => {
+      window.clearInterval(tickId);
+      document.removeEventListener('visibilitychange', syncClock);
+    };
   }, [
     timerRunning,
     durationMin,
@@ -248,6 +296,8 @@ export default function App() {
     sleepFadeEnabled,
     bowlHz,
     bowlSize,
+    bowlTimbre,
+    muted,
     prescription,
     emitRipple,
     showToast,
@@ -367,7 +417,7 @@ export default function App() {
   const chromeDimmed = uiIdle && activeTab === 'none' && !zenHidden;
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#040711]">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#040711]">
       {/* Layer 1: Google Flow Video Background + Procedural Night Forest Fallback */}
       <FlowBackground
         sceneMode={sceneMode}
@@ -432,15 +482,15 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Layer 3: Minimal Top Header */}
+      {/* Layer 3: Minimal Top Header (clean mobile non-wrapping row) */}
       {entered && !zenHidden && (
         <header
-          className={`fixed top-0 right-0 left-0 z-30 flex items-center justify-between px-4 py-4 sm:px-6 transition-opacity duration-700 ${
+          className={`pt-safe fixed top-0 right-0 left-0 z-30 flex items-center justify-between gap-2 px-3 pb-2 sm:px-6 sm:py-4 transition-opacity duration-700 ${
             chromeDimmed ? 'opacity-15 hover:opacity-100' : 'opacity-100'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <div className="glass-pill flex items-center gap-2.5 rounded-full px-3.5 py-1.5">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <div className="glass-pill flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 sm:px-3.5">
               <span
                 className={`h-2 w-2 rounded-full ${
                   serverOnline
@@ -449,16 +499,29 @@ export default function App() {
                 }`}
                 title={serverOnline ? '클라우드·AI 연결됨' : '오프라인 힐링 모드'}
               />
-              <span className="font-serif-poetic text-sm tracking-wide text-amber-50">
+              <span className="font-serif-poetic text-xs tracking-wide text-amber-50 sm:text-sm">
                 빛숲
               </span>
-              <span className="hidden text-[10px] tracking-[0.18em] text-slate-400 sm:inline">
+              <span className="hidden text-[10px] tracking-[0.18em] text-slate-400 md:inline">
                 LUMINA FOREST
               </span>
             </div>
 
-            {/* Scene Switcher (Flow Anime I / Flow Anime II / Canvas) */}
-            <div className="glass-pill flex items-center gap-0.5 rounded-full p-0.5 text-[10px]">
+            {/* Mobile: compact 1-tap scene cycle pill */}
+            <button
+              onClick={() =>
+                setSceneMode((prev) =>
+                  prev === 'flow1' ? 'flow2' : prev === 'flow2' ? 'canvas' : 'flow1'
+                )
+              }
+              className="glass-pill shrink-0 rounded-full px-2.5 py-1.5 text-[10.5px] font-medium text-cyan-100 sm:hidden"
+              title="배경 전환"
+            >
+              {sceneMode === 'flow1' ? '숲 I' : sceneMode === 'flow2' ? '숲 II' : '캔버스'}
+            </button>
+
+            {/* Desktop: 3-way scene switcher */}
+            <div className="glass-pill hidden items-center gap-0.5 rounded-full p-0.5 text-[10px] sm:flex">
               {(
                 [
                   { id: 'flow1', label: '숲 I' },
@@ -469,7 +532,7 @@ export default function App() {
                 <button
                   key={s.id}
                   onClick={() => setSceneMode(s.id)}
-                  className={`rounded-full px-2.5 py-1 transition ${
+                  className={`whitespace-nowrap rounded-full px-2.5 py-1 transition ${
                     sceneMode === s.id
                       ? 'bg-cyan-200/20 text-cyan-50 shadow-[0_0_12px_rgba(103,232,249,0.22)]'
                       : 'text-slate-400 hover:text-slate-100'
@@ -481,14 +544,14 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {/* Active Timer Mini Pill */}
             {timerRunning && (
               <button
                 onClick={() => setActiveTab('timer')}
-                className="glass-pill flex items-center gap-1.5 rounded-full border-amber-200/35 px-3 py-1.5 text-xs tabular-nums text-amber-100"
+                className="glass-pill flex items-center gap-1 rounded-full border-amber-200/35 px-2.5 py-1.5 text-[11px] tabular-nums text-amber-100 sm:px-3 sm:text-xs"
               >
-                <Timer className="h-3.5 w-3.5 text-amber-200" />
+                <Timer className="h-3 w-3 text-amber-200 sm:h-3.5 sm:w-3.5" />
                 {String(Math.floor(remainingSec / 60)).padStart(2, '0')}:
                 {String(remainingSec % 60).padStart(2, '0')}
               </button>
@@ -497,10 +560,10 @@ export default function App() {
             {/* Star Count Pill */}
             <button
               onClick={() => setActiveTab((t) => (t === 'stars' ? 'none' : 'stars'))}
-              className="glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-amber-100/90 transition hover:bg-white/10"
+              className="glass-pill flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] text-amber-100/90 transition hover:bg-white/10 sm:px-3 sm:text-xs"
               title="나의 밤하늘 별자리"
             >
-              <Sparkles className="h-3.5 w-3.5 text-amber-200" />
+              <Sparkles className="h-3 w-3 text-amber-200 sm:h-3.5 sm:w-3.5" />
               <span className="tabular-nums">{stars.length}</span>
             </button>
 
@@ -510,7 +573,7 @@ export default function App() {
               className="glass-pill rounded-full p-2 text-slate-200 transition hover:bg-white/10 hover:text-amber-100"
               aria-label={muted ? '소리 켜기' : '음소거'}
             >
-              {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              {muted ? <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> : <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
             </button>
 
             {/* Zen Immersion Mode (hide all UI) */}
@@ -522,7 +585,7 @@ export default function App() {
               className="glass-pill rounded-full p-2 text-slate-200 transition hover:bg-white/10 hover:text-amber-100"
               title="화면 완전히 비우기 (몰입 모드)"
             >
-              <EyeOff className="h-4 w-4" />
+              <EyeOff className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
 
             {/* Fullscreen */}
@@ -681,38 +744,55 @@ export default function App() {
             running={timerRunning}
             intervalMin={intervalMin}
             sleepFadeEnabled={sleepFadeEnabled}
+            keepScreenOn={keepScreenOn}
             onSelectDuration={(m) => {
               setDurationMin(m);
               setRemainingSec(m * 60);
               setTimerRunning(false);
-              elapsedSessionRef.current = 0;
+              timerEndMsRef.current = null;
+              lastIntervalBucketRef.current = 0;
               setSleepDimOpacity(0);
-              audioEngine.setSleepFadeMultiplier(1);
+              audioEngine.cancelScheduledTimerAudio();
             }}
             onToggleRun={() => {
-              if (!timerRunning && remainingSec === 0) {
-                setRemainingSec(durationMin * 60);
-              }
+              const targetSec = remainingSec === 0 ? durationMin * 60 : remainingSec;
               if (!timerRunning) {
+                if (remainingSec === 0) setRemainingSec(durationMin * 60);
+                timerStartMsRef.current = Date.now();
+                timerEndMsRef.current = Date.now() + targetSec * 1000;
+                lastIntervalBucketRef.current = 0;
                 setSleepDimOpacity(0);
-                audioEngine.setSleepFadeMultiplier(1);
-                if (!muted) {
-                  audioEngine.unlockAndStartAmbient(mix);
-                  audioEngine.strikeSingingBowl(bowlHz, 'medium', 0.55);
-                  emitRipple(0.5, 0.5);
-                }
+                setMuted(false);
+                audioEngine.setMuted(false);
+                audioEngine.unlockAndStartAmbient(mix);
+                audioEngine.scheduleSleepTimerAudio(targetSec, sleepFadeEnabled);
+                audioEngine.strikeSingingBowl(bowlHz, 'medium', 0.55, bowlTimbre);
+                emitRipple(0.5, 0.5);
+                showToast('타이머 시작 · 화면을 꺼도 백그라운드 재생됩니다');
+              } else {
+                timerEndMsRef.current = null;
+                audioEngine.cancelScheduledTimerAudio();
               }
               setTimerRunning((r) => !r);
             }}
             onReset={() => {
               setTimerRunning(false);
               setRemainingSec(durationMin * 60);
-              elapsedSessionRef.current = 0;
+              timerEndMsRef.current = null;
+              lastIntervalBucketRef.current = 0;
               setSleepDimOpacity(0);
-              audioEngine.setSleepFadeMultiplier(1);
+              audioEngine.cancelScheduledTimerAudio();
             }}
             onIntervalChange={setIntervalMin}
-            onToggleSleepFade={() => setSleepFadeEnabled((s) => !s)}
+            onToggleSleepFade={() => {
+              const nextFade = !sleepFadeEnabled;
+              setSleepFadeEnabled(nextFade);
+              if (timerRunning && timerEndMsRef.current) {
+                const leftSec = Math.max(1, Math.ceil((timerEndMsRef.current - Date.now()) / 1000));
+                audioEngine.scheduleSleepTimerAudio(leftSec, nextFade);
+              }
+            }}
+            onToggleKeepScreenOn={() => setKeepScreenOn((k) => !k)}
             onClose={() => setActiveTab('none')}
           />
         )}
@@ -750,16 +830,16 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Layer 3: Floating Glass Dock (스타일 1 — 시네마틱 미니멀) */}
+      {/* Layer 3: Floating Glass Dock (mobile 7-col responsive safe-area fit) */}
       {entered && !zenHidden && (
         <nav
           aria-label="빛숲 명상 도구"
-          className={`fixed bottom-5 left-1/2 z-30 -translate-x-1/2 transition-opacity duration-700 ${
+          className={`pb-safe fixed right-0 bottom-0 left-0 z-30 flex justify-center px-2 transition-opacity duration-700 ${
             chromeDimmed ? 'opacity-15 hover:opacity-100' : 'opacity-100'
           }`}
         >
-          <div className="glass-dock flex items-center gap-0.5 rounded-full px-2 py-1.5 sm:gap-1 sm:px-3">
-            {DOCK_ITEMS.map(({ id, label, icon: Icon }) => {
+          <div className="glass-dock grid w-full max-w-[460px] grid-cols-7 gap-0.5 rounded-full px-1.5 py-1.5 sm:gap-1 sm:px-3">
+            {DOCK_ITEMS.map(({ id, label, mobileLabel, icon: Icon }) => {
               const active = activeTab === id;
               return (
                 <button
@@ -768,15 +848,22 @@ export default function App() {
                     setSelectedStar(null);
                     setActiveTab((prev) => (prev === id ? 'none' : id));
                   }}
-                  className={`relative flex flex-col items-center justify-center rounded-full px-2.5 py-1.5 transition-all sm:px-3.5 ${
+                  className={`relative flex min-w-0 flex-col items-center justify-center rounded-full px-0.5 py-1.5 transition-all sm:px-2 ${
                     active
                       ? 'bg-amber-200/18 text-amber-100 shadow-[0_0_18px_rgba(253,230,138,0.18)]'
                       : 'text-slate-300/80 hover:bg-white/[0.06] hover:text-slate-50'
                   }`}
                 >
-                  <Icon className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
-                  <span className="mt-0.5 text-[9.5px] font-medium tracking-tight sm:text-[10px]">
-                    {label}
+                  <Icon className="h-4 w-4 shrink-0 sm:h-[18px] sm:w-[18px]" />
+                  <span className="mt-0.5 whitespace-nowrap text-[9.5px] leading-none font-medium tracking-tight sm:text-[10px]">
+                    {mobileLabel ? (
+                      <>
+                        <span className="sm:hidden">{mobileLabel}</span>
+                        <span className="hidden sm:inline">{label}</span>
+                      </>
+                    ) : (
+                      label
+                    )}
                   </span>
                 </button>
               );

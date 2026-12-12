@@ -43,6 +43,152 @@ class LuminaAudioEngine {
   private rimTargetLevel = 0;
   private rimDecayTimer: number | null = null;
 
+  // Mobile background playback keepalive (<audio> + MediaSession + WakeLock)
+  private keepaliveAudio: HTMLAudioElement | null = null;
+  private keepaliveUrl: string | null = null;
+  private visibilityBound = false;
+  private wakeLock: { release: () => Promise<void> } | null = null;
+  private onExternalPauseToggle: ((paused: boolean) => void) | null = null;
+
+  /**
+   * Generates a valid tiny silent PCM WAV Blob URL to hold an OS-level
+   * background audio session on Android Chrome & iOS Safari when screen locks.
+   */
+  private createSilentWavUrl(): string {
+    if (this.keepaliveUrl) return this.keepaliveUrl;
+    const sampleRate = 8000;
+    const numSamples = sampleRate * 2; // 2-second seamless silent loop
+    const buffer = new ArrayBuffer(44 + numSamples * 2);
+    const view = new DataView(buffer);
+    const writeStr = (offset: number, s: string) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, numSamples * 2, true);
+    // Near-silent 1-LSB dither so iOS/Android treats the media stream as active audio
+    for (let i = 0; i < numSamples; i++) {
+      view.setInt16(44 + i * 2, i % 2 === 0 ? 1 : -1, true);
+    }
+    const blob = new Blob([buffer], { type: 'audio/wav' });
+    this.keepaliveUrl = URL.createObjectURL(blob);
+    return this.keepaliveUrl;
+  }
+
+  private ensureKeepaliveAudio(): void {
+    if (typeof window === 'undefined') return;
+    if (!this.keepaliveAudio) {
+      const audio = document.createElement('audio');
+      audio.src = this.createSilentWavUrl();
+      audio.loop = true;
+      audio.preload = 'auto';
+      audio.setAttribute('playsinline', 'true');
+      audio.setAttribute('webkit-playsinline', 'true');
+      audio.volume = 0.01;
+      this.keepaliveAudio = audio;
+    }
+
+    if (!this.isMuted && this.keepaliveAudio.paused) {
+      void this.keepaliveAudio.play().catch(() => {});
+    }
+
+    this.setupMediaSession();
+
+    if (!this.visibilityBound) {
+      this.visibilityBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!this.isMuted && this.ctx && this.ctx.state === 'suspended') {
+          void this.ctx.resume().catch(() => {});
+        }
+        if (!this.isMuted && this.keepaliveAudio && this.keepaliveAudio.paused) {
+          void this.keepaliveAudio.play().catch(() => {});
+        }
+      });
+    }
+  }
+
+  private setupMediaSession(): void {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      const ms = navigator.mediaSession;
+      ms.metadata = new MediaMetadata({
+        title: '빛숲 · Lumina Forest',
+        artist: '밤하늘 명상 & 힐링 사운드',
+        album: 'Lumina Forest Sanctuary',
+        artwork: [{ src: '/icon.svg', sizes: '512x512', type: 'image/svg+xml' }],
+      });
+      ms.playbackState = this.isMuted ? 'paused' : 'playing';
+      ms.setActionHandler('play', () => {
+        this.setMuted(false);
+        this.onExternalPauseToggle?.(false);
+      });
+      ms.setActionHandler('pause', () => {
+        this.setMuted(true);
+        this.onExternalPauseToggle?.(true);
+      });
+      ms.setActionHandler('stop', () => {
+        this.setMuted(true);
+        this.onExternalPauseToggle?.(true);
+      });
+    } catch {
+      // ignore unsupported MediaSession handlers
+    }
+  }
+
+  public setMediaSessionCallback(cb: (muted: boolean) => void): void {
+    this.onExternalPauseToggle = cb;
+  }
+
+  public updateMediaSessionTitle(subtitle: string): void {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: subtitle || '빛숲 · Lumina Forest',
+        artist: '빛숲 명상 사운드',
+        album: 'Lumina Forest Sanctuary',
+        artwork: [{ src: '/icon.svg', sizes: '512x512', type: 'image/svg+xml' }],
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  public async requestWakeLock(): Promise<boolean> {
+    if (typeof navigator === 'undefined') return false;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    if (!nav.wakeLock) return false;
+    try {
+      if (this.wakeLock) return true;
+      this.wakeLock = await nav.wakeLock.request('screen');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async releaseWakeLock(): Promise<void> {
+    if (!this.wakeLock) return;
+    try {
+      await this.wakeLock.release();
+    } catch {
+      // ignore
+    } finally {
+      this.wakeLock = null;
+    }
+  }
+
   private ensureContext(): AudioContext {
     if (!this.ctx) {
       const AudioCtx =
@@ -672,6 +818,7 @@ class LuminaAudioEngine {
 
   public unlockAndStartAmbient(mix?: SoundMixConfig): void {
     this.ensureContext();
+    this.ensureKeepaliveAudio();
     if (mix) {
       this.setMix(mix);
     } else {
@@ -710,6 +857,20 @@ class LuminaAudioEngine {
 
   public setMuted(muted: boolean): void {
     this.isMuted = muted;
+    if (this.keepaliveAudio) {
+      if (muted) {
+        this.keepaliveAudio.pause();
+      } else {
+        void this.keepaliveAudio.play().catch(() => {});
+      }
+    }
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = muted ? 'paused' : 'playing';
+      } catch {
+        // ignore
+      }
+    }
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
     const target = muted ? 0.0001 : 0.85 * this.sleepFadeMultiplier;
@@ -727,6 +888,37 @@ class LuminaAudioEngine {
       now,
       0.35
     );
+  }
+
+  /**
+   * Schedules hardware-clock smooth fade-out inside Web Audio so even if the
+   * mobile screen is locked and JS intervals throttle, sleep fade-out stays exact.
+   */
+  public scheduleSleepTimerAudio(remainingSec: number, sleepFadeEnabled: boolean): void {
+    const ctx = this.ensureContext();
+    this.ensureKeepaliveAudio();
+    if (!this.masterGain || this.isMuted) return;
+
+    const now = ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
+    this.masterGain.gain.linearRampToValueAtTime(0.85, now + 0.25);
+
+    if (sleepFadeEnabled && remainingSec > 5) {
+      const fadeDuration = Math.min(120, remainingSec * 0.4);
+      const fadeStart = now + Math.max(0.5, remainingSec - fadeDuration);
+      this.masterGain.gain.setValueAtTime(0.85, fadeStart);
+      this.masterGain.gain.exponentialRampToValueAtTime(0.0001, now + remainingSec);
+    }
+  }
+
+  public cancelScheduledTimerAudio(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(now);
+    if (!this.isMuted) {
+      this.masterGain.gain.setTargetAtTime(0.85, now, 0.25);
+    }
   }
 
   /**

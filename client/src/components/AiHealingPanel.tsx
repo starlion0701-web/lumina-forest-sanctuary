@@ -82,7 +82,7 @@ export const AiHealingPanel: React.FC<AiHealingPanelProps> = ({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 18 }}
       transition={{ duration: 0.25 }}
-      className="glass-panel fixed bottom-24 left-1/2 z-30 max-h-[72vh] w-[92vw] max-w-md -translate-x-1/2 overflow-y-auto lumina-scroll rounded-3xl p-5"
+      className="glass-panel drawer-safe-bottom fixed left-1/2 z-30 max-h-[68dvh] w-[calc(100vw-20px)] max-w-md -translate-x-1/2 overflow-y-auto lumina-scroll rounded-3xl p-4 sm:p-5"
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">

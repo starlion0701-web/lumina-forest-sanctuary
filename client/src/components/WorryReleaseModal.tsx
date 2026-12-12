@@ -28,7 +28,7 @@ export const WorryReleaseModal: React.FC<WorryReleaseModalProps> = ({
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 16, scale: 0.97 }}
       transition={{ duration: 0.25 }}
-      className="glass-panel fixed bottom-24 left-1/2 z-30 w-[92vw] max-w-md -translate-x-1/2 rounded-3xl p-5"
+      className="glass-panel drawer-safe-bottom fixed left-1/2 z-30 w-[calc(100vw-20px)] max-w-md -translate-x-1/2 rounded-3xl p-4 sm:p-5"
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">

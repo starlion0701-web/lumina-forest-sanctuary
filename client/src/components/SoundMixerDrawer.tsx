@@ -25,19 +25,19 @@ const SOUND_CHANNELS: Array<{
   sub?: string;
   icon: React.FC<{ className?: string }>;
 }> = [
-  { key: 'sauna', label: '편백 사우나 우웅 소리', sub: '저주파 안정', icon: ThermometerSun },
-  { key: 'moktak', label: '산사 목탁 느린 리듬', sub: '똑 · 똑', icon: Hammer },
-  { key: 'waterdrop', label: '대나무 정원 물방울', sub: '고요한 울림', icon: Droplets },
-  { key: 'ocean', label: '잔잔한 밤바다 파도', sub: '호흡 파동', icon: ShipWheel },
-  { key: 'wind', label: '밤바람과 나뭇잎', icon: Wind },
-  { key: 'rain', label: '잔잔한 밤비', icon: CloudRain },
-  { key: 'fire', label: '타닥거리는 모닥불', icon: Flame },
-  { key: 'crickets', label: '풀벌레 · 귀뚜라미', icon: Bug },
-  { key: 'stream', label: '숲속 시냇물', icon: Waves },
-  { key: 'pink', label: '포근한 핑크 노이즈', sub: '수면 덮개', icon: Sparkle },
-  { key: 'drone', label: '432Hz 치유 드론', icon: Radio },
-  { key: 'binaural', label: '세타파 바이노럴', sub: '이어폰 권장', icon: Headphones },
-];
+    { key: 'sauna', label: '편백 사우나 우웅 소리', sub: '저주파 안정', icon: ThermometerSun },
+    { key: 'moktak', label: '산사 목탁 느린 리듬', sub: '똑 · 똑', icon: Hammer },
+    { key: 'waterdrop', label: '대나무 정원 물방울', sub: '고요한 울림', icon: Droplets },
+    { key: 'ocean', label: '잔잔한 밤바다 파도', sub: '호흡 파동', icon: ShipWheel },
+    { key: 'wind', label: '밤바람과 나뭇잎', icon: Wind },
+    { key: 'rain', label: '잔잔한 밤비', icon: CloudRain },
+    { key: 'fire', label: '타닥거리는 모닥불', icon: Flame },
+    { key: 'crickets', label: '풀벌레 · 귀뚜라미', icon: Bug },
+    { key: 'stream', label: '숲속 시냇물', icon: Waves },
+    { key: 'pink', label: '포근한 핑크 노이즈', sub: '수면 덮개', icon: Sparkle },
+    { key: 'drone', label: '432Hz 치유 드론', icon: Radio },
+    { key: 'binaural', label: '세타파 바이노럴', sub: '이어폰 권장', icon: Headphones },
+  ];
 
 const ZERO_MIX: SoundMixConfig = {
   sauna: 0,
@@ -115,7 +115,7 @@ export const SoundMixerDrawer: React.FC<SoundMixerDrawerProps> = ({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 18 }}
       transition={{ duration: 0.26 }}
-      className="glass-panel fixed bottom-24 left-1/2 z-30 max-h-[72vh] w-[92vw] max-w-md -translate-x-1/2 overflow-y-auto lumina-scroll rounded-3xl p-5"
+      className="glass-panel drawer-safe-bottom fixed left-1/2 z-30 max-h-[68dvh] w-[calc(100vw-20px)] max-w-md -translate-x-1/2 overflow-y-auto lumina-scroll rounded-3xl p-4 sm:p-5"
     >
       <div className="flex items-center justify-between">
         <div>
@@ -155,11 +155,10 @@ export const SoundMixerDrawer: React.FC<SoundMixerDrawerProps> = ({
           return (
             <div key={key} className="flex items-center gap-3">
               <div
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${
-                  val > 0.02
-                    ? 'border-cyan-200/35 bg-cyan-200/12 text-cyan-100'
-                    : 'border-white/10 bg-white/[0.03] text-slate-400'
-                }`}
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${val > 0.02
+                  ? 'border-cyan-200/35 bg-cyan-200/12 text-cyan-100'
+                  : 'border-white/10 bg-white/[0.03] text-slate-400'
+                  }`}
               >
                 <Icon className="h-4 w-4" />
               </div>

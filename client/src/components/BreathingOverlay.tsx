@@ -143,24 +143,29 @@ export const BreathingOverlay: React.FC<BreathingOverlayProps> = ({
       exit={{ opacity: 0 }}
       className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-center px-4 pb-24"
     >
-      {/* Pattern Selector Pill */}
-      <div className="pointer-events-auto glass-pill mb-8 flex items-center gap-1 rounded-full p-1">
-        {(Object.keys(PATTERNS) as BreathPatternId[]).map((id) => (
-          <button
-            key={id}
-            onClick={() => onPatternChange(id)}
-            className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
-              pattern === id
-                ? 'bg-amber-200/20 text-amber-100 shadow-[0_0_18px_rgba(253,230,138,0.2)]'
-                : 'text-slate-300/75 hover:text-slate-100'
-            }`}
-          >
-            {PATTERNS[id].name}
-          </button>
-        ))}
+      {/* Pattern Selector Pill (mobile-safe single clean row) */}
+      <div className="pointer-events-auto glass-pill mb-6 flex max-w-[94vw] items-center gap-0.5 rounded-full p-1 sm:mb-8 sm:gap-1">
+        {(Object.keys(PATTERNS) as BreathPatternId[]).map((id) => {
+          const shortLabel =
+            id === '4-7-8' ? '4-7-8 숙면' : id === '4-4-4-4' ? '박스 호흡' : '5.5 공명';
+          return (
+            <button
+              key={id}
+              onClick={() => onPatternChange(id)}
+              className={`whitespace-nowrap rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all sm:px-3.5 sm:text-xs ${
+                pattern === id
+                  ? 'bg-amber-200/20 text-amber-100 shadow-[0_0_18px_rgba(253,230,138,0.2)]'
+                  : 'text-slate-300/75 hover:text-slate-100'
+              }`}
+            >
+              <span className="sm:hidden">{shortLabel}</span>
+              <span className="hidden sm:inline">{PATTERNS[id].name}</span>
+            </button>
+          );
+        })}
         <button
           onClick={onClose}
-          className="ml-1 rounded-full p-1.5 text-slate-400 hover:bg-white/10 hover:text-slate-100"
+          className="ml-0.5 shrink-0 rounded-full p-1.5 text-slate-400 hover:bg-white/10 hover:text-slate-100"
           aria-label="호흡 가이드 닫기"
         >
           <X className="h-3.5 w-3.5" />
@@ -197,7 +202,7 @@ export const BreathingOverlay: React.FC<BreathingOverlayProps> = ({
       </div>
 
       {/* Bottom Controls */}
-      <div className="pointer-events-auto mt-8 flex items-center gap-3">
+      <div className="pointer-events-auto mt-6 flex flex-wrap items-center justify-center gap-2 sm:mt-8 sm:gap-3">
         <button
           onClick={() => setRunning((r) => !r)}
           className="glass-pill flex items-center gap-2 rounded-full px-4 py-2 text-xs text-slate-100 transition hover:bg-white/15"
